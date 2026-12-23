@@ -86,6 +86,9 @@ button.del{background:transparent;color:#b3261e;padding:11px 12px}
 #topbar{display:flex;justify-content:center;flex-wrap:wrap;gap:4px 18px;margin:-24px -16px 22px;padding:8px 16px;background:#15132b;color:#fff;font-size:13px;font-weight:600}
 #clock{margin:0;color:var(--lime);font-size:13px}
 #place:empty{display:none}
+#who{text-transform:none;width:180px;margin-bottom:10px}
+#who:focus{width:200px}
+.item .got{font-size:13px;color:var(--brand);font-weight:600;margin-top:4px;white-space:pre-line}
 </style>
 </head>
 <body>
@@ -174,6 +177,7 @@ button.del{background:transparent;color:#b3261e;padding:11px 12px}
     <div>
       <p>Your room code</p>
       <div class="code" id="code"></div>
+      <p><input type="text" id="who" maxlength="30" placeholder="Your name" aria-label="Your name, shown when you download"></p>
       <p id="online" role="status" hidden></p>
       <div class="row">
         <button id="copyLink">Copy link</button>
@@ -335,7 +339,7 @@ async function sendFile(conn, file) {
 }
 
 let receiving = false;
-async function receive(content, name) {
+async function receive(content, name, itemId) {
   if (receiving) return say("Please wait for the current download to finish.");
   const [peerId, fileId, size] = content.slice(4).split("|");
   let disk = null;
@@ -376,6 +380,7 @@ async function receive(content, name) {
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     }
     say("Downloaded " + name);
+    logDownload(itemId);
   } catch (e) {
     disk?.abort().catch(() => {});
     say("Download failed: " + e.message);
@@ -468,14 +473,18 @@ function render(i) {
     meta.append(" · ", time);
   }
   info.append(meta);
+  const got = downloads.filter(d => d.item_id === i.id);
+  if (got.length) info.append(el("div", "got", `Downloaded ${got.length}×\n` + got.slice(0, 5).map(d =>
+    `${d.name} (${d.device}), ${new Date(d.created_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true })}`).join("\n")));
 
   let action;
   if (direct) {
     action = el("button", "", "Download");
-    action.onclick = () => receive(i.content, i.name);
+    action.onclick = () => receive(i.content, i.name, i.id);
   } else if (isFile) {
     action = el("a", "btn", "Download");
     action.href = url;
+    action.onclick = () => { logDownload(i.id); };
   } else {
     action = el("button", "ghost", "Copy");
     action.onclick = () => copy(i.content);
@@ -488,7 +497,14 @@ function render(i) {
   return row;
 }
 
-let last = "";
+let last = "", downloads = [];
+try { $("who").value = localStorage.getItem("name") || ""; } catch {}
+$("who").onchange = () => { try { localStorage.setItem("name", $("who").value.trim()); } catch {} };
+async function logDownload(id) {
+  const device = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ? "Phone/tablet" : "Computer";
+  await db.rpc("log_download", { p_room: room, p_item: id, p_name: $("who").value.trim() || "Guest", p_device: device });
+  load();
+}
 const shown = new Set();
 async function load() {
   const { data, error } = await db.rpc("get_items", { p_room: room });
@@ -496,7 +512,9 @@ async function load() {
   const top = data[0]?.id || 0;
   if (newest !== null && data.some(i => i.id > newest && !mine.has(i.content))) alertNew();
   newest = Math.max(newest || 0, top);
-  const sig = data.map(i => i.id).join();
+  const log = await db.rpc("get_downloads", { p_room: room });
+  downloads = log.data || [];
+  const sig = data.map(i => i.id).join() + "|" + downloads.length;
   if (sig === last) return;
   last = sig;
   $("list").replaceChildren(...data.map(render));
