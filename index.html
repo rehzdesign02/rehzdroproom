@@ -554,8 +554,23 @@ document.querySelector(".tabs").onkeydown = e => {
   $(panels[tab][0]).focus();
 };
 $("copyText").onclick = () => $("text").value ? copy($("text").value) : say("Type something first.");
-try { $("who").value = localStorage.getItem("name") || ""; } catch {}
-$("who").onchange = () => { try { localStorage.setItem("name", $("who").value.trim()); } catch {} };
+// Browsers hide the real computer name, so build one like "Windows-Chrome-482"
+function autoName() {
+  const ua = navigator.userAgent;
+  const system = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android"
+    : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "Device";
+  const browser = /Edg/.test(ua) ? "Edge" : /OPR/.test(ua) ? "Opera" : /Firefox|FxiOS/.test(ua) ? "Firefox"
+    : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "Browser";
+  return `${system}-${browser}-${100 + Math.floor(Math.random() * 900)}`;
+}
+function setName(value) {
+  $("who").value = value || autoName();   // an emptied field gets an automatic name again
+  try { localStorage.setItem("name", $("who").value); } catch {}
+}
+let savedName = "";
+try { savedName = localStorage.getItem("name") || ""; } catch {}
+setName(savedName);
+$("who").onchange = () => setName($("who").value.trim());
 async function logDownload(id) {
   const device = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ? "Phone/tablet" : "Computer";
   await db.rpc("log_download", { p_room: room, p_item: id, p_name: $("who").value.trim() || "Guest", p_device: device });
