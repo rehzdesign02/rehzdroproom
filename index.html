@@ -132,6 +132,21 @@ body.painting{padding-bottom:88px}
 [data-theme=dark] #dock{background:#1a1732dd}
 [data-theme=dark] #dock .swatch{background:var(--c)}
 [data-theme=dark] .logo #Layer_1-2>g>g:last-child .rz-3{fill:#fff}
+.about{margin-top:64px}
+.about h2{font:800 30px "Bricolage Grotesque",system-ui;letter-spacing:-.8px;margin-bottom:16px}
+.how{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+@media(max-width:700px){.how{grid-template-columns:1fr}}
+.how b{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--lime);color:#15132b;margin-bottom:12px}
+.how h3{font-size:18px;margin-bottom:4px}
+details.card{margin-top:10px;padding:16px 20px}
+details.card:hover{transform:none}
+summary{cursor:pointer;font-weight:700}
+details p{margin-top:8px}
+footer{margin-top:56px;padding:24px 0;border-top:1px solid var(--line);text-align:center;font-size:14px}
+footer a{color:var(--brand);font-weight:700}
+[data-theme=dark] footer a{color:var(--lime)}
+.painting footer{text-shadow:0 0 6px var(--bg),0 0 14px var(--bg)}
+.painting .about h2{text-shadow:0 0 6px var(--bg),0 0 14px var(--bg)}
 </style>
 </head>
 <body>
@@ -262,6 +277,29 @@ body.painting{padding-bottom:88px}
   <div id="bar" role="progressbar" aria-label="Transfer progress" hidden><i></i></div>
   <section id="list" aria-label="Shared items"></section>
   <p id="empty" hidden></p>
+  <section class="about" aria-labelledby="howTitle">
+    <h2 id="howTitle">How it works</h2>
+    <div class="how">
+      <div class="card"><b>1</b><h3>Connect</h3><p>Scan the QR, enter the room code or open the link on your other device.</p></div>
+      <div class="card"><b>2</b><h3>Share</h3><p>Send text and links, drop files or paste a screenshot.</p></div>
+      <div class="card"><b>3</b><h3>Receive</h3><p>Copy the text or download the file. No account needed.</p></div>
+    </div>
+  </section>
+
+  <section class="about" aria-labelledby="faqTitle">
+    <h2 id="faqTitle">Questions</h2>
+    <details class="card"><summary>Who can see what I share?</summary><p>Anyone who has your room code or link can see, download and delete items in that room. Share it only with people you trust.</p></details>
+    <details class="card"><summary>How big can a file be?</summary><p>Up to 1 GB. Files over 50 MB go directly from your device, so keep your page open until the download finishes.</p></details>
+    <details class="card"><summary>How long do items stay?</summary><p>They are hidden after 24 hours. Delete removes an item from the list, but a stored file is kept until the site owner clears storage.</p></details>
+    <details class="card"><summary>What information does the site use?</summary><p>Your text and files under 50 MB are stored with Supabase. Downloads are recorded with the name in the "Your name" field and your device type. To show your city, your IP address is sent to GeoJS.</p></details>
+    <details class="card"><summary>Why won't a large file download?</summary><p>The sender may have closed or refreshed the page, or a network may be blocking the direct connection. Ask them to share it again.</p></details>
+  </section>
+
+  <footer>
+    <p>Designed by <strong>Rehmat Ullah</strong></p>
+    <p><a href="https://www.behance.net/rehmatullah3" target="_blank" rel="noopener">Behance</a> · <a href="https://dribbble.com/rehzdesign" target="_blank" rel="noopener">Dribbble</a></p>
+    <p>© <span id="year"></span> RehzDropRoom</p>
+  </footer>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -1217,5 +1255,6 @@ class PigmentEngine {
   label();
 })();
 </script>
+<script>document.getElementById("year").textContent = new Date().getFullYear();</script>
 </body>
 </html>
