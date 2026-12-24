@@ -97,14 +97,26 @@ button.del{background:transparent;color:#b3261e;padding:11px 12px}
 .panel #drop{height:auto}
 #empty{text-align:center;padding:28px}
 .name a{color:var(--brand)}
-.coderow{gap:18px;}
+.coderow{gap:18px;margin-bottom:12px}
 .coderow .code{margin:0}
 #who{margin:0;width:180px}
+#pigment{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+.painting .glow{display:none}
+.painting .card:not(.share){background:#ffffffd9;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+body.painting{padding-bottom:88px}
+#dock{position:fixed;right:16px;bottom:16px;z-index:5;display:flex;gap:10px;align-items:center;padding:7px 8px 7px 12px;border-radius:999px;background:#fffc;border:1px solid var(--line);box-shadow:0 10px 30px -14px #15132b55;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+#dock[hidden]{display:none}
+#dock .swatch{width:24px;height:24px;padding:0;border-radius:50%;background:var(--c)}
+#dock .swatch[aria-pressed=true]{box-shadow:0 0 0 2px #fff,0 0 0 4px var(--ink)}
+#dock .clear{padding:8px 14px}
+.painting h1,.painting h1+p,.painting #status,.painting #empty{text-shadow:0 0 6px var(--bg),0 0 14px var(--bg),0 0 24px var(--bg)}
 </style>
 </head>
 <body>
 <div class="glow" id="glowA" aria-hidden="true"></div>
 <div class="glow" id="glowB" aria-hidden="true"></div>
+<canvas id="pigment" aria-hidden="true"></canvas>
+<div id="dock" role="toolbar" aria-label="Paint controls" hidden></div>
 <div id="topbar">
   <span id="place"></span>
   <time id="clock"></time>
@@ -675,6 +687,489 @@ addEventListener("hashchange", () => location.reload());
     .then(d => show([d.city, d.country].filter(Boolean).join(", ") || zone))
     .catch(() => show(zone));
 })();
+</script>
+<script type="module">
+// Spray-paint background. Engine adapted from "Pigment" by Oversight Supply
+// (supply.madebyoversight.com), licensed for one project. Do not reuse or redistribute.
+let THREE = null;
+try { THREE = await import("https://cdn.jsdelivr.net/npm/three@0.178.0/build/three.module.js"); } catch {}
+if (THREE?.WebGLRenderer) start();
+
+function start() {
+const PIGMENTS = [
+  { id: "lilac", label: "Lilac", core: "#8f6dff", edge: "#bcaaff" },
+  { id: "lime", label: "Lime", core: "#b9e000", edge: "#d9fa4a" },
+  { id: "purple", label: "Purple", core: "#5a12d6", edge: "#8a4dff" }
+];
+const MAX_SPLATS = 24;
+const VERT = (
+  /* glsl */
+  `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}`
+);
+const COMMON = (
+  /* glsl */
+  `
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x),
+             mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p) {
+  float v = 0.0; float a = 0.5;
+  for (int i = 0; i < 4; i++) { v += a * vnoise(p); p *= 2.03; a *= 0.5; }
+  return v;
+}`
+);
+const UPDATE_FRAG = (
+  /* glsl */
+  `
+${COMMON}
+uniform sampler2D uPrev;
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uDecay;
+uniform float uDrift;
+uniform float uAspect;
+uniform float uFrame;
+uniform vec4 uSplats[${MAX_SPLATS}];
+uniform int uCount;
+uniform vec3 uCore;
+uniform vec3 uEdge;
+varying vec2 vUv;
+
+void main() {
+  vec2 uv = vUv;
+  // wet drift: rotated gradient of a slow noise field (cheap curl noise)
+  vec2 q = uv * vec2(uAspect, 1.0) * 2.2 + uTime * 0.025;
+  float e = 0.01;
+  float nx1 = vnoise(q + vec2(e, 0.0)), nx2 = vnoise(q - vec2(e, 0.0));
+  float ny1 = vnoise(q + vec2(0.0, e)), ny2 = vnoise(q - vec2(0.0, e));
+  vec2 curl = vec2(ny1 - ny2, -(nx1 - nx2)) / (2.0 * e);
+  vec4 prev = texture2D(uPrev, uv - curl * uDrift / vec2(uAspect, 1.0));
+  prev *= uDecay;
+
+  vec2 px = uv * uRes;
+  for (int i = 0; i < ${MAX_SPLATS}; i++) {
+    if (i >= uCount) break;
+    vec4 s = uSplats[i];              // xy = position (uv), z = radius, w = strength
+    vec2 d = (uv - s.xy) * vec2(uAspect, 1.0);
+    float r = s.z;
+    float dd = dot(d, d);
+    float core = exp(-dd / (r * r));
+    core *= 0.55 + 0.9 * vnoise(px * 0.06 + s.xy * 40.0);       // ragged, fibrous edge
+    float mistMask = exp(-dd / (r * r * 7.0));
+    float droplet = step(0.985 - 0.02 * s.w, hash12(floor(px) + uFrame * 17.31 + float(i) * 3.1));
+    float add = (core * 0.22 + mistMask * droplet * 0.9) * s.w;
+    vec3 col = mix(uEdge, uCore, clamp(core * 1.3, 0.0, 1.0));
+    prev.rgb += col * add;
+    prev.a += add;
+  }
+  if (prev.a > 1.6) prev *= 1.6 / prev.a;
+  gl_FragColor = prev;
+}`
+);
+const DISPLAY_FRAG = (
+  /* glsl */
+  `
+${COMMON}
+uniform sampler2D uAccum;
+uniform float uTime;
+uniform float uBloom;
+uniform float uAspect;
+uniform float uGrain;
+uniform vec4 uBlobs[6];
+uniform vec3 uPaper;
+uniform vec3 uAmbCore;
+uniform vec3 uAmbEdge;
+varying vec2 vUv;
+
+void main() {
+  vec2 uv = vUv;
+  vec2 px = floor(gl_FragCoord.xy / uGrain);
+  vec4 acc = texture2D(uAccum, uv);
+  float ua = acc.a;
+  vec3 ucol = acc.rgb / max(ua, 1e-4);
+
+  // ambient pigment clouds (driven from JS: position, radius, strength)
+  vec2 p = uv * vec2(uAspect, 1.0);
+  float warp = fbm(p * 3.2 + vec2(uTime * 0.015, -uTime * 0.01));
+  float amb = 0.0;
+  for (int i = 0; i < 6; i++) {
+    vec4 b = uBlobs[i];
+    vec2 d = (uv - b.xy) * vec2(uAspect, 1.0);
+    float r = b.z * (0.65 + warp * 0.9);
+    amb += exp(-dot(d, d) / (r * r)) * b.w;
+  }
+  amb *= uBloom;
+
+  float h1 = hash12(px);
+  float h2 = hash12(px + 91.7);
+  float ambCover = step(h1, smoothstep(0.03, 0.95, amb));
+  float userCover = step(h2 * 0.9 + 0.02, ua);
+
+  vec3 col = uPaper * (1.0 + (hash12(px * 1.37 + 7.0) - 0.5) * 0.05);  // paper tooth
+  vec3 ambCol = mix(uAmbEdge, uAmbCore, smoothstep(0.35, 1.1, amb));
+  col = mix(col, mix(col, ambCol, 0.14), clamp(amb, 0.0, 1.0));        // faint wash
+  col = mix(col, ambCol, ambCover * 0.94);
+  col = mix(col, mix(col, ucol, 0.2), clamp(ua * 1.5, 0.0, 1.0));
+  col = mix(col, ucol, userCover * 0.95);
+  gl_FragColor = vec4(col, 1.0);
+}`
+);
+const COPY_FRAG = (
+  /* glsl */
+  `
+uniform sampler2D uSrc;
+varying vec2 vUv;
+void main() { gl_FragColor = texture2D(uSrc, vUv); }`
+);
+const BLOBS = [
+  { x: 0.03, y: 0.5, r: 0.15, s: 1.15, ax: 0.02, ay: 0.015, sp: 0.11, ph: 0 },
+  { x: 0.22, y: 0.97, r: 0.08, s: 0.55, ax: 0.03, ay: 0.01, sp: 0.09, ph: 1.3 },
+  { x: 0.7, y: 0.2, r: 0.1, s: 1, ax: 0.015, ay: 0.02, sp: 0.13, ph: 2.1 },
+  { x: 0.95, y: 0.36, r: 0.12, s: 1.05, ax: 0.02, ay: 0.02, sp: 0.1, ph: 3.7 },
+  { x: 0.99, y: 0.58, r: 0.07, s: 0.8, ax: 0.01, ay: 0.03, sp: 0.12, ph: 4.4 },
+  { x: 0.42, y: 0.93, r: 0.05, s: 0.35, ax: 0.04, ay: 0.01, sp: 0.08, ph: 5.2 }
+];
+THREE.ColorManagement.enabled = false;
+const hexToVec3 = (hex) => {
+  const c = new THREE.Color(hex);
+  return new THREE.Vector3(c.r, c.g, c.b);
+};
+class PigmentEngine {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      alpha: false,
+      powerPreference: "high-performance"
+    });
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    this.renderer.autoClear = false;
+    this.rtA = this.makeTarget(2, 2);
+    this.rtB = this.makeTarget(2, 2);
+    this.updateMat = new THREE.ShaderMaterial({
+      vertexShader: VERT,
+      fragmentShader: UPDATE_FRAG,
+      uniforms: {
+        uPrev: { value: null },
+        uRes: { value: new THREE.Vector2(1, 1) },
+        uTime: { value: 0 },
+        uDecay: { value: 0.9993 },
+        uDrift: { value: 35e-5 },
+        uAspect: { value: 1 },
+        uFrame: { value: 0 },
+        uSplats: { value: Array.from({ length: MAX_SPLATS }, () => new THREE.Vector4()) },
+        uCount: { value: 0 },
+        uCore: { value: hexToVec3(this.pigment.core) },
+        uEdge: { value: hexToVec3(this.pigment.edge) }
+      },
+      depthTest: false,
+      depthWrite: false
+    });
+    this.displayMat = new THREE.ShaderMaterial({
+      vertexShader: VERT,
+      fragmentShader: DISPLAY_FRAG,
+      uniforms: {
+        uAccum: { value: null },
+        uTime: { value: 0 },
+        uBloom: { value: 0 },
+        uAspect: { value: 1 },
+        uGrain: { value: 1 },
+        uBlobs: { value: BLOBS.map(() => new THREE.Vector4()) },
+        uPaper: { value: hexToVec3("#f4f2ec") },
+        uAmbCore: { value: hexToVec3("#a78fff") },
+        uAmbEdge: { value: hexToVec3("#d6f75a") }
+      },
+      depthTest: false,
+      depthWrite: false
+    });
+    this.copyMat = new THREE.ShaderMaterial({
+      vertexShader: VERT,
+      fragmentShader: COPY_FRAG,
+      uniforms: { uSrc: { value: null } },
+      depthTest: false,
+      depthWrite: false
+    });
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.displayMat);
+    this.scene.add(this.quad);
+  }
+  canvas;
+  renderer;
+  scene = new THREE.Scene();
+  camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  quad;
+  rtA;
+  rtB;
+  updateMat;
+  displayMat;
+  copyMat;
+  queue = [];
+  last = null;
+  pressed = false;
+  pressPoint = null;
+  raf = 0;
+  running = false;
+  start = performance.now();
+  frame = 0;
+  width = 1;
+  height = 1;
+  bloom = 0;
+  staticMode = false;
+  dirty = true;
+  pigment = PIGMENTS[0];
+  makeTarget(w, h) {
+    return new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false
+    });
+  }
+  /** Resize drawing buffer; existing pigment is carried over into the new buffers. */
+  resize(width, height) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.width = Math.max(1, Math.round(width));
+    this.height = Math.max(1, Math.round(height));
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(this.width, this.height, false);
+    const aw = Math.max(2, Math.round(this.width));
+    const ah = Math.max(2, Math.round(this.height));
+    const nextA = this.makeTarget(aw, ah);
+    const nextB = this.makeTarget(aw, ah);
+    this.copyMat.uniforms.uSrc.value = this.rtA.texture;
+    this.pass(this.copyMat, nextA);
+    this.rtA.dispose();
+    this.rtB.dispose();
+    this.rtA = nextA;
+    this.rtB = nextB;
+    const aspect = this.width / this.height;
+    this.updateMat.uniforms.uRes.value.set(aw, ah);
+    this.updateMat.uniforms.uAspect.value = aspect;
+    this.displayMat.uniforms.uAspect.value = aspect;
+    this.displayMat.uniforms.uGrain.value = Math.max(1, dpr * 0.85);
+    this.dirty = true;
+    if (!this.running) this.renderFrame(performance.now());
+  }
+  pass(mat, target) {
+    this.quad.material = mat;
+    this.renderer.setRenderTarget(target);
+    this.renderer.render(this.scene, this.camera);
+  }
+  setPigment(p) {
+    this.pigment = p;
+    this.updateMat.uniforms.uCore.value = hexToVec3(p.core);
+    this.updateMat.uniforms.uEdge.value = hexToVec3(p.edge);
+  }
+  setBloom(v) {
+    this.bloom = v;
+    this.dirty = true;
+  }
+  /** Reduced motion: no drift, frozen clouds, render only when something changes. */
+  setStatic(isStatic) {
+    this.staticMode = isStatic;
+    this.updateMat.uniforms.uDrift.value = isStatic ? 0 : 35e-5;
+    this.updateMat.uniforms.uDecay.value = isStatic ? 1 : 0.9993;
+    this.dirty = true;
+  }
+  /** Pointer in uv space (0..1, y up). `down` = pressed / touching. */
+  pointerMove(x, y, down) {
+    this.pressed = down;
+    const radius = down ? 0.05 : 0.032;
+    const strength = down ? 0.55 : 0.22;
+    if (this.last) {
+      const dx = (x - this.last.x) * (this.width / this.height);
+      const dy = y - this.last.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0.3) {
+        this.last = { x, y };
+        return;
+      }
+      const steps = Math.min(10, Math.ceil(dist / (radius * 0.35)));
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        this.splat(this.last.x + (x - this.last.x) * t, this.last.y + (y - this.last.y) * t, radius, strength);
+      }
+    }
+    this.last = { x, y };
+    this.pressPoint = down ? { x, y } : null;
+  }
+  pointerDown(x, y) {
+    this.pressed = true;
+    this.pressPoint = { x, y };
+    this.last = { x, y };
+    this.splat(x, y, 0.06, 0.9);
+  }
+  pointerUp() {
+    this.pressed = false;
+    this.pressPoint = null;
+  }
+  pointerLeave() {
+    this.last = null;
+    this.pointerUp();
+  }
+  splat(x, y, radius, strength) {
+    if (this.queue.length > 200) return;
+    this.queue.push(new THREE.Vector4(x, y, radius, strength));
+    this.dirty = true;
+  }
+  clear() {
+    for (const rt of [this.rtA, this.rtB]) {
+      this.renderer.setRenderTarget(rt);
+      this.renderer.setClearColor(0, 0);
+      this.renderer.clear();
+    }
+    this.renderer.setRenderTarget(null);
+    this.dirty = true;
+    if (!this.running) this.renderFrame(performance.now());
+  }
+  renderFrame(now) {
+    const t = this.staticMode ? 0 : (now - this.start) / 1e3;
+    this.frame++;
+    if (this.pressed && this.pressPoint) {
+      this.splat(this.pressPoint.x, this.pressPoint.y, 0.055, 0.35);
+    }
+    const needsUpdate = !this.staticMode || this.queue.length > 0;
+    if (needsUpdate) {
+      let passes = 0;
+      do {
+        const batch = this.queue.splice(0, MAX_SPLATS);
+        const u = this.updateMat.uniforms;
+        batch.forEach((s, i) => u.uSplats.value[i].copy(s));
+        u.uCount.value = batch.length;
+        u.uPrev.value = this.rtA.texture;
+        u.uTime.value = t;
+        u.uFrame.value = this.frame + passes;
+        this.pass(this.updateMat, this.rtB);
+        const tmp = this.rtA;
+        this.rtA = this.rtB;
+        this.rtB = tmp;
+        passes++;
+      } while (this.queue.length > 0 && passes < 3);
+    }
+    const d = this.displayMat.uniforms;
+    BLOBS.forEach((b, i) => {
+      const k = t * b.sp + b.ph;
+      d.uBlobs.value[i].set(
+        b.x + Math.sin(k) * b.ax,
+        b.y + Math.cos(k * 0.8) * b.ay,
+        b.r * (0.5 + this.bloom * 1.2),
+        b.s
+      );
+    });
+    d.uBloom.value = Math.min(1, this.bloom * 1.6);
+    d.uTime.value = t;
+    d.uAccum.value = this.rtA.texture;
+    this.pass(this.displayMat, null);
+    this.dirty = false;
+  }
+  loop = (now) => {
+    if (!this.running) return;
+    if (!this.staticMode || this.dirty || this.pressed) this.renderFrame(now);
+    this.raf = requestAnimationFrame(this.loop);
+  };
+  play() {
+    if (this.running) return;
+    this.running = true;
+    this.raf = requestAnimationFrame(this.loop);
+  }
+  pause() {
+    this.running = false;
+    cancelAnimationFrame(this.raf);
+  }
+  /** Render once and return the current frame as a canvas (for exporting). */
+  snapshot() {
+    this.renderFrame(performance.now());
+    const out = document.createElement("canvas");
+    out.width = this.canvas.width;
+    out.height = this.canvas.height;
+    out.getContext("2d").drawImage(this.canvas, 0, 0);
+    return out;
+  }
+  dispose() {
+    this.pause();
+    this.rtA.dispose();
+    this.rtB.dispose();
+    this.updateMat.dispose();
+    this.displayMat.dispose();
+    this.copyMat.dispose();
+    this.quad.geometry.dispose();
+    this.renderer.dispose();
+  }
+}
+
+  const canvas = document.getElementById("pigment"), dock = document.getElementById("dock");
+  let engine;
+  try { engine = new PigmentEngine(canvas); } catch { canvas.remove(); return; }
+  document.body.classList.add("painting");
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  engine.setStatic(still.matches);
+  still.addEventListener("change", () => engine.setStatic(still.matches));
+  const size = () => engine.resize(innerWidth, innerHeight);
+  size();
+  addEventListener("resize", size);
+
+  const uv = e => [e.clientX / innerWidth, 1 - e.clientY / innerHeight];
+  let down = false;
+  addEventListener("pointermove", e => engine.pointerMove(...uv(e), down), { passive: true });
+  addEventListener("pointerdown", e => {
+    if (e.target.closest("button, a, input, textarea, label, .card, .tabs, #dock")) return;
+    down = true;
+    engine.pointerDown(...uv(e));
+  }, { passive: true });
+  addEventListener("pointerup", () => { down = false; engine.pointerUp(); });
+  const leave = () => { down = false; engine.pointerLeave(); };
+  addEventListener("pointercancel", leave);
+  document.documentElement.addEventListener("pointerleave", leave);
+  document.addEventListener("visibilitychange", () => document.hidden ? engine.pause() : engine.play());
+  canvas.addEventListener("webglcontextlost", e => {
+    e.preventDefault(); engine.pause(); canvas.remove(); dock.hidden = true;
+    document.body.classList.remove("painting");
+  });
+
+  for (const p of PIGMENTS) {
+    const b = document.createElement("button");
+    b.className = "swatch"; b.title = p.label; b.setAttribute("aria-label", p.label + " paint");
+    b.setAttribute("aria-pressed", p === engine.pigment);
+    b.style.setProperty("--c", p.core);
+    b.onclick = () => {
+      engine.setPigment(p);
+      dock.querySelectorAll(".swatch").forEach(n => n.setAttribute("aria-pressed", n === b));
+    };
+    dock.append(b);
+  }
+  const clear = document.createElement("button");
+  clear.className = "clear ghost"; clear.textContent = "Clear";
+  clear.onclick = () => engine.clear();
+  dock.append(clear);
+  dock.hidden = false;
+
+  const began = performance.now();
+  (function intro(now) {
+    const t = still.matches ? 1 : Math.min(1, Math.max(0, now - began) / 2600);
+    engine.setBloom(.55 * (1 - (1 - t) ** 3));
+    if (!still.matches && t > .2 && t < .9) {
+      const k = (t - .2) / .7;
+      engine.splat(.62 + k * .28, .72 + Math.sin(k * Math.PI * 1.4) * .08 + k * .08, .028, .3);
+    }
+    if (t < 1) requestAnimationFrame(intro);
+  })(began);
+  engine.play();
+}
 </script>
 </body>
 </html>
