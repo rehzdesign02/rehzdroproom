@@ -147,6 +147,20 @@ footer a{color:var(--brand);font-weight:700}
 [data-theme=dark] footer a{color:var(--lime)}
 .painting footer{text-shadow:0 0 6px var(--bg),0 0 14px var(--bg)}
 .painting .about h2{text-shadow:0 0 6px var(--bg),0 0 14px var(--bg)}
+/* Incoming item: phone-style ring, shake and pop-up */
+#ping{position:fixed;left:50%;top:14px;z-index:30;width:min(420px,calc(100% - 24px));display:flex;align-items:center;gap:12px;padding:14px;border-radius:22px;background:var(--card);color:var(--ink);border:1px solid var(--line);box-shadow:0 18px 50px #0004;translate:-50% -160%;visibility:hidden;transition:translate .5s var(--ease),visibility .5s}
+#ping.on{translate:-50% 0;visibility:visible}
+#ping .bell{flex:none;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--brand);font-size:22px;position:relative}
+#ping.on .bell{animation:ring 1s ease-in-out 3}
+#ping.on .bell::after{content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--brand);animation:wave 1s ease-out 3 forwards}
+#ping .msg{flex:1;min-width:0}#ping strong{display:block;font-size:14px}#ping .msg span{display:block;font-size:13px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ping button{flex:none;padding:8px 14px}
+main.buzz{animation:buzz .9s linear}
+article.fresh{animation:fresh .6s ease-in-out 3;border-color:var(--brand)}
+@keyframes ring{0%,50%,100%{rotate:0deg}5%,15%,25%,35%{rotate:18deg}10%,20%,30%,40%{rotate:-18deg}}
+@keyframes wave{from{scale:1;opacity:.8}to{scale:1.7;opacity:0}}
+@keyframes buzz{0%,40%,55%,100%{translate:0}5%,15%,25%,35%,60%,70%,80%,90%{translate:-14px 0}10%,20%,30%,65%,75%,85%,95%{translate:14px 0}}
+@keyframes fresh{50%{scale:1.025}}
 </style>
 </head>
 <body>
@@ -158,6 +172,12 @@ footer a{color:var(--brand);font-weight:700}
   <span id="place"></span>
   <time id="clock"></time>
   <button type="button" id="theme"></button>
+</div>
+<div id="ping" role="alert">
+  <div class="bell" aria-hidden="true">🔔</div>
+  <div class="msg"><strong id="pingTitle"></strong><span id="pingText"></span></div>
+  <button id="pingView" type="button">View</button>
+  <button id="pingClose" type="button" class="ghost" aria-label="Dismiss">✕</button>
 </div>
 <main>
   <header>
@@ -337,31 +357,73 @@ const db = ready ? supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 // Alerts for items shared by other people in this room
 const mine = new Set();
 let newest = null, audio;
-$("alerts").onclick = async () => {
-  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-  await audio.resume();
-  if ("Notification" in window) await Notification.requestPermission();
-  $("alerts").textContent = "Alerts on";
-  beep();
-};
-function beep() {
-  if (!audio) return;
-  const osc = audio.createOscillator(), gain = audio.createGain();
-  osc.frequency.value = 880;
-  gain.gain.value = 0.15;
-  osc.connect(gain).connect(audio.destination);
-  osc.start();
-  osc.stop(audio.currentTime + 0.2);
+// Browsers only allow sound after a tap or key press, so unlock on the first one
+function unlock() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  audio = audio || new Ctx();
+  if (audio.state === "suspended") audio.resume();
 }
-function alertNew() {
+addEventListener("pointerdown", unlock);
+addEventListener("keydown", unlock);
+$("alerts").onclick = async () => {
+  unlock();
+  if ("Notification" in window) await Notification.requestPermission();
+  $("alerts").textContent = "Test alert";
+  alertNew({ kind: "text", content: "This is a test. New items will look like this." });
+  pingItem = null;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches)
+    $("pingText").textContent = "Shake is off: animations are disabled on this device.";
+};
+function tone(freq, at, length) {
+  const osc = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime + at;
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(0.25, t + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
+  osc.connect(gain).connect(audio.destination);
+  osc.start(t);
+  osc.stop(t + length);
+}
+function beep() { if (audio) tone(880, 0, 0.2); }
+// Two "ding-dong-ding" bursts, like a message arriving on a phone
+function ringtone() {
+  if (audio) [0, 0.7].forEach(s => { tone(1318, s, 0.18); tone(1047, s + 0.14, 0.18); tone(1568, s + 0.28, 0.3); });
+}
+let pingTimer, pingItem;
+const hidePing = () => $("ping").classList.remove("on");
+function alertNew(item) {
+  pingItem = item;
+  const isFile = item.kind === "file";
+  $("pingTitle").textContent = isFile ? "New file received" : "New message received";
+  $("pingText").textContent = isFile ? (item.name || "File") : item.content;
+  hidePing();
+  const main = document.querySelector("main");
+  main.classList.remove("buzz");
+  void main.offsetWidth; // restart the animations
+  $("ping").classList.add("on");
+  main.classList.add("buzz");
+  clearTimeout(pingTimer);
+  pingTimer = setTimeout(hidePing, 8000);
   say("🔔 New item received");
   document.title = "🔔 New item | RehzDropRoom";
-  beep();
-  navigator.vibrate?.(200);
+  ringtone();
+  navigator.vibrate?.([200, 100, 200, 300, 200, 100, 200]);
   if (document.hidden && window.Notification?.permission === "granted") {
     try { new Notification("RehzDropRoom", { body: "Someone shared something in your room" }); } catch {}
   }
 }
+document.querySelector("main").addEventListener("animationend", e => { if (e.animationName === "buzz") e.target.classList.remove("buzz"); });
+$("pingClose").onclick = hidePing;
+$("pingView").onclick = () => {
+  hidePing();
+  if (!pingItem) return;
+  show(pingItem.kind);
+  const card = $("list").firstElementChild;
+  if (!card) return;
+  card.classList.add("fresh");
+  card.scrollIntoView({ block: "center", behavior: "smooth" });
+};
 addEventListener("focus", () => document.title = "RehzDropRoom: share text and files instantly");
 
 async function add(kind, content, name = null) {
@@ -656,8 +718,9 @@ async function load() {
   const { data, error } = await db.rpc("get_items", { p_room: room });
   if (error) return say("Connection problem: " + error.message);
   const top = data[0]?.id || 0;
-  if (newest !== null && data.some(i => i.id > newest && !mine.has(i.content))) alertNew();
+  const incoming = newest !== null && data.find(i => i.id > newest && !mine.has(i.content));
   newest = Math.max(newest || 0, top);
+  if (incoming) alertNew(incoming);
   const log = await db.rpc("get_downloads", { p_room: room });
   downloads = log.data || [];
   const sig = data.map(i => i.id).join() + "|" + downloads.length;
