@@ -277,7 +277,7 @@ article.fresh{animation:fresh .6s ease-in-out 3;border-color:var(--brand)}
     <button role="tab" id="tabRoom" aria-controls="panelRoom" aria-selected="false" tabindex="-1">ShareRoom <span class="count" id="countFile">0</span></button>
   </div>
     <section class="card panel" id="panelText" role="tabpanel" aria-labelledby="tabText">
-      <textarea id="text" maxlength="20000" placeholder="Type or paste a message, note or link" aria-label="Text to share"></textarea>
+      <textarea enterkeyhint="enter" id="text" maxlength="20000" placeholder="Type or paste a message, note or link. Press Enter to share, Shift+Enter for a new line." aria-label="Text to share"></textarea>
       <div class="row" style="margin-top:12px">
         <button id="send">Share text</button>
         <button id="copyText" class="ghost">Copy</button>
@@ -433,12 +433,21 @@ async function add(kind, content, name = null) {
   notify();
 }
 
+let sending = false;
 $("send").onclick = async () => {
   const t = $("text").value.trim();
-  if (!t || !db) return;
+  if (!t || !db || sending) return;
+  sending = true;
   try { await add("text", t); $("text").value = ""; say("Shared."); load(); }
   catch (e) { say("Couldn't share: " + e.message); }
+  finally { sending = false; }
 };
+// Enter sends, Shift+Enter starts a new line. Touch keyboards keep Enter as a new line.
+$("text").addEventListener("keydown", e => {
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing || matchMedia("(pointer: coarse)").matches) return;
+  e.preventDefault();
+  if (!e.repeat) $("send").click();
+});
 
 // Progress bar: 0-100, -1 while the amount is unknown, null to hide
 function progress(p) {
